@@ -17,6 +17,13 @@ inputs:
   aws_role_arn:
     description: ARN of the IAM role to assume for S3 access
     required: true
+  exclude:
+    description: >-
+      Paths in the bucket the sync leaves alone, one pattern per line (aws s3 sync --exclude
+      patterns, relative to the bucket root, e.g. "sprite-viewer/data/*"). Nothing is uploaded
+      there and nothing there is deleted. Empty by default: the whole bucket mirrors the artifact.
+    required: false
+    default: ''
 
 runs:
   using: 'composite'
@@ -33,7 +40,23 @@ runs:
         role-to-assume: ${{ inputs.aws_role_arn }}
         aws-region: ${{ inputs.aws_region }}
 
+    # The bucket mirrors the artifact: new and changed files are uploaded, and anything not in
+    # the artifact is deleted, so a stale build file is never served. An `exclude` pattern is
+    # the exception: aws s3 sync neither uploads to nor deletes from a path it excludes.
+    # Inputs reach the script through env, never pasted into it.
     - name: Upload to S3
       shell: bash
+      env:
+        BUCKET_NAME: ${{ inputs.bucket_name }}
+        EXCLUDE: ${{ inputs.exclude }}
       run: |
-        aws s3 sync artifact/ s3://${{ inputs.bucket_name }}/ --delete
+        EXCLUDE_ARGS=()
+        while IFS= read -r PATTERN; do
+          PATTERN="${PATTERN#"${PATTERN%%[![:space:]]*}"}"   # trim leading space
+          PATTERN="${PATTERN%"${PATTERN##*[![:space:]]}"}"   # trim trailing space (and a CR)
+          if [ -n "$PATTERN" ]; then
+            EXCLUDE_ARGS+=(--exclude "$PATTERN")
+            echo "Left alone: s3://$BUCKET_NAME/$PATTERN"
+          fi
+        done <<< "$EXCLUDE"
+        aws s3 sync artifact/ "s3://$BUCKET_NAME/" --delete "${EXCLUDE_ARGS[@]}"
